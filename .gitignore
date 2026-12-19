@@ -1,0 +1,23 @@
+# --- devenv / Nix ---
+# devenv.lock IS committed (pins nixpkgs). These are local state:
+.devenv*
+devenv.local.nix
+devenv.local.yaml
+.direnv/
+.pre-commit-config.yaml
+/result*
+
+# --- Rust ---
+# Cargo.lock IS committed (this is a binary crate).
+/target
+
+# --- Editor / OS ---
+.DS_Store
+*.swp
+
+
+# Added by cargo
+#
+# already existing elements were commented out
+
+#/target

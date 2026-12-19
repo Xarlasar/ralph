@@ -1,0 +1,9 @@
+# devenv.yaml — declares the *inputs* (external flakes) the environment pulls from.
+# `devenv.lock` (generated, committed) pins them to exact commits.
+#
+# Docs: https://devenv.sh/inputs/
+# yaml-language-server: $schema=https://devenv.sh/devenv.schema.json
+inputs:
+  nixpkgs:
+    # devenv's curated rolling nixpkgs snapshot — same as the other repos.
+    url: github:cachix/devenv-nixpkgs/rolling

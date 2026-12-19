@@ -1,0 +1,13 @@
+[package]
+name = "ralph"
+version = "0.1.0"
+description = "Run Claude Code in a Ralph loop over GitHub issues or a local tracker, with a TUI"
+edition = "2024"
+
+[dependencies]
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive"] }
+notify-rust = "4.19.0"
+ratatui = { version = "0.30.2", features = ["unstable-rendered-line-info"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"

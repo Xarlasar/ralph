@@ -1,0 +1,243 @@
+//! Thin wrappers around the `gh` CLI. Shelling out (rather than using an HTTP
+//! client) means ralph reuses your existing `gh auth login` and needs no
+//! token handling of its own.
+
+use crate::util::run;
+use anyhow::Result;
+use serde::Deserialize;
+use std::{collections::HashSet, path::Path, process::Command};
+
+/// `(name, colour, description)` for each label ralph uses.
+pub const LABELS: [(&str, &str, &str); 5] = [
+    ("ralph:next", "0e8a16", "Ralph: work on this next"),
+    ("ralph:pr", "1d76db", "Ralph: a PR is open for this issue"),
+    (
+        "ralph:needs-info",
+        "fbca04",
+        "Ralph: needs more information from a human",
+    ),
+    (
+        "ralph:needs-interactive",
+        "d93f0b",
+        "Ralph: needs an interactive, human-in-the-loop session",
+    ),
+    (
+        "ralph:skip",
+        "c5c5c5",
+        "Ralph: not something an agent can do",
+    ),
+];
+
+pub const NEXT: &str = "ralph:next";
+
+/// Labels meaning "Ralph has already dealt with this; leave it alone".
+/// Remove the label to put an issue back in the queue.
+pub const PARKED: [&str; 4] = [
+    "ralph:pr",
+    "ralph:needs-info",
+    "ralph:needs-interactive",
+    "ralph:skip",
+];
+
+#[derive(Clone, Debug)]
+pub struct Repo {
+    /// "owner/name"
+    pub name: String,
+    pub default_branch: String,
+}
+
+// `Deserialize` derives the JSON -> struct conversion. Fields not listed here
+// are ignored, so we only declare what we use.
+#[derive(Clone, Debug, Deserialize)]
+pub struct Issue {
+    pub number: u64,
+    pub title: String,
+    pub labels: Vec<Label>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct Label {
+    pub name: String,
+}
+
+impl Issue {
+    pub fn has_label(&self, name: &str) -> bool {
+        self.labels.iter().any(|l| l.name == name)
+    }
+}
+
+fn gh(dir: &Path, args: &[&str]) -> Result<String> {
+    run(Command::new("gh").current_dir(dir).args(args))
+}
+
+/// The GitHub repository for the git repo at `dir`, if `gh` can find one.
+pub fn detect(dir: &Path) -> Result<Repo> {
+    // gh's JSON uses camelCase; `rename_all` maps it onto snake_case fields.
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct View {
+        name_with_owner: String,
+        default_branch_ref: BranchRef,
+    }
+    #[derive(Deserialize)]
+    struct BranchRef {
+        name: String,
+    }
+
+    let json = gh(
+        dir,
+        &["repo", "view", "--json", "nameWithOwner,defaultBranchRef"],
+    )?;
+    let view: View = serde_json::from_str(&json)?;
+    Ok(Repo {
+        name: view.name_with_owner,
+        default_branch: view.default_branch_ref.name,
+    })
+}
+
+/// Which of `LABELS` the repo doesn't have yet.
+pub fn missing_labels(dir: &Path, repo: &Repo) -> Result<Vec<&'static str>> {
+    let json = gh(
+        dir,
+        &[
+            "label", "list", "--repo", &repo.name, "--limit", "1000", "--json", "name",
+        ],
+    )?;
+    let existing: Vec<Label> = serde_json::from_str(&json)?;
+    Ok(LABELS
+        .iter()
+        .map(|(name, ..)| *name)
+        .filter(|name| !existing.iter().any(|l| l.name == *name))
+        .collect())
+}
+
+/// Create (or update, thanks to `--force`) every label in `LABELS`.
+pub fn create_labels(dir: &Path, repo: &Repo) -> Result<()> {
+    for (name, color, description) in LABELS {
+        gh(
+            dir,
+            &[
+                "label",
+                "create",
+                name,
+                "--repo",
+                &repo.name,
+                "--color",
+                color,
+                "--description",
+                description,
+                "--force",
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+pub fn open_issues(dir: &Path, repo: &Repo) -> Result<Vec<Issue>> {
+    let json = gh(
+        dir,
+        &[
+            "issue",
+            "list",
+            "--repo",
+            &repo.name,
+            "--state",
+            "open",
+            "--limit",
+            "1000",
+            "--json",
+            "number,title,labels",
+        ],
+    )?;
+    Ok(serde_json::from_str(&json)?)
+}
+
+/// The issue Ralph should work on next: skip anything parked or already
+/// tried this session, then take `ralph:next` issues first and oldest first.
+///
+/// Pure function, no I/O, so it is easy to unit-test (see below).
+pub fn pick_next<'a>(issues: &'a [Issue], tried: &HashSet<u64>) -> Option<&'a Issue> {
+    issues
+        .iter()
+        .filter(|i| !tried.contains(&i.number))
+        .filter(|i| !PARKED.iter().any(|label| i.has_label(label)))
+        // Tuples compare field by field. `false < true`, so `!has_label`
+        // puts the ralph:next issues first; then the lowest number wins.
+        .min_by_key(|i| (!i.has_label(NEXT), i.number))
+}
+
+pub fn add_label(dir: &Path, repo: &Repo, issue: u64, label: &str) -> Result<()> {
+    let n = issue.to_string();
+    gh(
+        dir,
+        &[
+            "issue",
+            "edit",
+            &n,
+            "--repo",
+            &repo.name,
+            "--add-label",
+            label,
+        ],
+    )?;
+    Ok(())
+}
+
+/// URL of the open PR whose head is `branch`, if there is one.
+pub fn pr_for_branch(dir: &Path, repo: &Repo, branch: &str) -> Result<Option<String>> {
+    #[derive(Deserialize)]
+    struct Pr {
+        url: String,
+    }
+    let json = gh(
+        dir,
+        &[
+            "pr", "list", "--repo", &repo.name, "--head", branch, "--state", "open", "--json",
+            "url",
+        ],
+    )?;
+    let prs: Vec<Pr> = serde_json::from_str(&json)?;
+    Ok(prs.into_iter().next().map(|pr| pr.url))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn issue(number: u64, labels: &[&str]) -> Issue {
+        Issue {
+            number,
+            title: format!("issue {number}"),
+            labels: labels
+                .iter()
+                .map(|l| Label {
+                    name: l.to_string(),
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn next_label_wins_then_oldest() {
+        let issues = [issue(5, &[]), issue(3, &[]), issue(9, &["ralph:next"])];
+        assert_eq!(pick_next(&issues, &HashSet::new()).unwrap().number, 9);
+
+        let issues = [issue(5, &[]), issue(3, &["bug"])];
+        assert_eq!(pick_next(&issues, &HashSet::new()).unwrap().number, 3);
+    }
+
+    #[test]
+    fn parked_and_tried_are_skipped() {
+        let issues = [
+            issue(1, &["ralph:pr"]),
+            issue(2, &["ralph:needs-info", "ralph:next"]),
+            issue(3, &[]),
+            issue(4, &[]),
+        ];
+        let tried = HashSet::from([3]);
+        assert_eq!(pick_next(&issues, &tried).unwrap().number, 4);
+
+        let tried = HashSet::from([3, 4]);
+        assert!(pick_next(&issues, &tried).is_none());
+    }
+}

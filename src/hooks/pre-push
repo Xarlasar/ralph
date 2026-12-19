@@ -1,0 +1,29 @@
+#!/bin/sh
+# Installed by ralph for the length of one agent run (see pre-commit).
+#
+# Rule: push only the run's branch, and only when the loop allows pushing
+# (GitHub mode). Git feeds one line per ref being pushed on stdin:
+#   <local ref> <local sha> <remote ref> <remote sha>
+input=$(cat)
+
+if [ "$RALPH_ALLOW_PUSH" != 1 ]; then
+	echo "ralph: pushing is disabled in this loop" >&2
+	exit 1
+fi
+
+# `while` in a pipeline runs in a subshell, so its `exit 1` only ends the
+# subshell; the `|| exit 1` passes that failure on to the hook itself.
+printf '%s\n' "$input" | while read -r _lref _lsha rref _rsha; do
+	[ -z "$rref" ] && continue
+	if [ "$rref" != "refs/heads/$RALPH_BRANCH" ]; then
+		echo "ralph: refusing to push to '$rref'; this run may only push '$RALPH_BRANCH'" >&2
+		exit 1
+	fi
+done || exit 1
+
+# We consumed stdin above, so hand the saved copy to the repo's own hook.
+orig="$RALPH_ORIG_HOOKS/pre-push"
+if [ -x "$orig" ]; then
+	printf '%s\n' "$input" | "$orig" "$@"
+	exit $?
+fi

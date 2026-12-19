@@ -1,0 +1,17 @@
+#!/bin/sh
+# Installed by ralph for the length of one agent run. Git finds it because
+# ralph sets core.hooksPath through GIT_CONFIG_* environment variables, so
+# your repository's own config is never modified.
+#
+# Rule: commits may only land on the run's branch ($RALPH_BRANCH).
+branch=$(git symbolic-ref --short -q HEAD)
+if [ "$branch" != "$RALPH_BRANCH" ]; then
+	echo "ralph: refusing to commit on '${branch:-detached HEAD}'; this run may only commit to '$RALPH_BRANCH'" >&2
+	exit 1
+fi
+
+# Then run the repository's own pre-commit hook, if it has one.
+orig="$RALPH_ORIG_HOOKS/pre-commit"
+if [ -x "$orig" ]; then
+	exec "$orig" "$@"
+fi

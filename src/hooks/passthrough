@@ -1,0 +1,8 @@
+#!/bin/sh
+# Installed by ralph. Overriding core.hooksPath replaces the repository's
+# whole hooks directory, so every hook ralph doesn't guard is forwarded to
+# the original one, keeping commit-msg linters and the like working.
+orig="$RALPH_ORIG_HOOKS/$(basename "$0")"
+if [ -x "$orig" ]; then
+	exec "$orig" "$@"
+fi
