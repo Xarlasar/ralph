@@ -39,6 +39,11 @@ fresh worktree on `ralph/issue-<n>`, and takes one of these paths:
 | `needs-interactive` | comments on why a human is needed, and what it tried | `ralph:needs-interactive` |
 | `skip`              | comments with the reason                    | `ralph:skip`              |
 
+Work the agent notices outside its issue becomes a new issue rather than a
+note in the PR: it checks all open issues for a duplicate first (ignoring
+`--milestone`), then files it with the repo's own labels, on the same project
+boards, linked back to the issue it came from.
+
 `--milestone` filters the issues before ralph picks one, so no run is spent
 on the rest. `--focus` is free text the agent weighs; with it, an issue
 outside the focus gets the verdict `out-of-scope`: no comment and no label,

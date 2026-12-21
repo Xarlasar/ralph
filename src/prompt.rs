@@ -205,6 +205,15 @@ pub fn github_task(repo: &Repo, issue: &Issue, branch: &str) -> String {
          human starts ahead. Verdict: `needs-interactive`.\n\
          4. **Skip.** It isn't something an agent can do at all: not a code change, out of \
          scope, a duplicate, or already done. Comment with the reason. Verdict: `skip`.\n\n\
+         **Follow-ups.** Don't fix work outside this issue, and don't leave it only in a PR \
+         description. For each follow-up or unrelated problem you notice, first search all \
+         open issues, whatever their milestone (`gh issue list --repo {r} --state open \
+         --search ...`). If one already covers it, don't file another; comment on it only if \
+         you have new context. Otherwise open one with `gh issue create --repo {r}`: give it \
+         only labels the repo already has (`gh label list --repo {r}`), no `ralph:*` label and \
+         no milestone, add it to the same project boards as #{n} (`--project <title>`; see \
+         `gh issue view {n} --repo {r} --json projectItems`), and say in its body that it came \
+         up while working on #{n}. List the follow-up issues in your PR or comment.\n\n\
          Comment with `gh issue comment {n} --repo {r} --body ...`, and begin every comment \
          with `**Ralph (automated):**`. Paths 2–4 always end with a comment, so the next run \
          and the human know why. Never open a PR for unfinished or failing work; take path 3 \
