@@ -20,6 +20,7 @@ pub enum Outcome {
     NeedsInfo,
     NeedsInteractive,
     Skip,
+    OutOfScope,
     Done,
     NoWork,
     Failed,
@@ -32,6 +33,7 @@ impl Outcome {
             Outcome::NeedsInfo => "needs info",
             Outcome::NeedsInteractive => "needs interactive",
             Outcome::Skip => "skipped",
+            Outcome::OutOfScope => "outside the focus",
             Outcome::Done => "done",
             Outcome::NoWork => "no work left",
             Outcome::Failed => "failed",
@@ -45,7 +47,8 @@ impl Outcome {
             Outcome::NeedsInfo => Some("ralph:needs-info"),
             Outcome::NeedsInteractive => Some("ralph:needs-interactive"),
             Outcome::Skip => Some("ralph:skip"),
-            Outcome::Done | Outcome::NoWork | Outcome::Failed => None,
+            // Out of scope is session-only: the issue isn't parked for later loops.
+            Outcome::OutOfScope | Outcome::Done | Outcome::NoWork | Outcome::Failed => None,
         }
     }
 }
@@ -67,7 +70,7 @@ pub const VERDICT_SCHEMA: &str = r#"{
   "properties": {
     "outcome": {
       "type": "string",
-      "enum": ["pr", "needs-info", "needs-interactive", "skip", "done", "no-work", "failed"]
+      "enum": ["pr", "needs-info", "needs-interactive", "skip", "out-of-scope", "done", "no-work", "failed"]
     },
     "summary": {
       "type": "string",
@@ -80,7 +83,13 @@ pub const VERDICT_SCHEMA: &str = r#"{
 }"#;
 
 /// Appended to Claude Code's system prompt for every run.
-pub fn system(project: &Project, agent_cwd: &Path, branch: &str, mode: &Mode) -> String {
+pub fn system(
+    project: &Project,
+    agent_cwd: &Path,
+    branch: &str,
+    mode: &Mode,
+    focus: Option<&str>,
+) -> String {
     let (state, push_rule) = match mode {
         Mode::GitHub(repo) => (
             format!("the GitHub issues and pull requests of {}", repo.name),
@@ -141,6 +150,26 @@ pub fn system(project: &Project, agent_cwd: &Path, branch: &str, mode: &Mode) ->
             }
         }
         write!(s, "\n### {}\n\n{}\n", file.name, file.content.trim()).ok();
+    }
+
+    if let Some(focus) = focus {
+        let outside = match mode {
+            Mode::GitHub(_) => {
+                "If your issue falls outside it, change nothing, don't comment, and return \
+                 `out-of-scope`."
+            }
+            Mode::Local { .. } => {
+                "Pick only tasks within it; if none is left, change nothing and return `no-work`."
+            }
+        };
+        write!(
+            s,
+            "\n## Focus for this session\n\n\
+             The human running the loop gave these instructions for this session. They take \
+             precedence over the project instructions above. {outside}\n\n{}\n",
+            focus.trim()
+        )
+        .ok();
     }
     s
 }
@@ -231,6 +260,14 @@ mod tests {
                 .unwrap();
         assert_eq!(v.outcome, Outcome::NeedsInteractive);
         assert_eq!(v.outcome.github_label(), Some("ralph:needs-interactive"));
+    }
+
+    #[test]
+    fn out_of_scope_parks_nothing() {
+        let v: Verdict =
+            serde_json::from_str(r#"{"outcome":"out-of-scope","summary":"not M3"}"#).unwrap();
+        assert_eq!(v.outcome, Outcome::OutOfScope);
+        assert_eq!(v.outcome.github_label(), None);
     }
 
     #[test]

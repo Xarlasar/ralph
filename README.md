@@ -9,6 +9,7 @@ and you can browse back through every earlier run of the session.
 cd ~/repos/some-project
 ralph                       # loop until there's no work left
 ralph -n 3 --model opus     # at most 3 runs, on Opus
+ralph --focus "only M3"     # temporary instructions for this session
 ralph -- --effort high      # anything after -- goes to `claude`
 ralph init-labels           # create the ralph:* labels on this repo
 ```
@@ -36,6 +37,9 @@ fresh worktree on `ralph/issue-<n>`, and takes one of these paths:
 | `needs-info`        | comments with specific questions            | `ralph:needs-info`        |
 | `needs-interactive` | comments on why a human is needed, and what it tried | `ralph:needs-interactive` |
 | `skip`              | comments with the reason                    | `ralph:skip`              |
+
+With `--focus`, an issue outside the focus gets the verdict `out-of-scope`:
+no comment and no label, so ralph skips it for this session only.
 
 Labelled issues are *parked*: later runs skip them. Remove the label to put an
 issue back in the queue (after answering its questions, say). Add `ralph:next`

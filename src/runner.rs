@@ -72,6 +72,7 @@ pub struct Runner {
     pub guard: Guard,
     pub agent: agent::Config,
     pub max_iterations: Option<u32>,
+    pub focus: Option<String>,
     pub notify: bool,
 }
 
@@ -202,9 +203,9 @@ impl Runner {
 
         let (verdict, cost) = self.run_agent(tx, controls, &wt, &title, &task, false)?;
         let mut outcome = verdict.as_ref().map_or(Outcome::Failed, |v| v.outcome);
-        // `pr` makes no sense without GitHub; don't let it reset the
-        // failure counter.
-        if outcome == Outcome::Pr {
+        // `pr` and `out-of-scope` make no sense without GitHub; don't let
+        // them reset the failure counter.
+        if matches!(outcome, Outcome::Pr | Outcome::OutOfScope) {
             outcome = Outcome::Failed;
         }
         let notes = vec![format!("branch {} at {}", wt.branch, wt.path.display())];
@@ -224,7 +225,13 @@ impl Runner {
     ) -> Result<(Option<Verdict>, Option<f64>)> {
         let cwd = wt.agent_cwd(&self.project.subdir);
         Worktree::allow_direnv(&cwd);
-        let system = prompt::system(&self.project, &cwd, &wt.branch, &self.mode);
+        let system = prompt::system(
+            &self.project,
+            &cwd,
+            &wt.branch,
+            &self.mode,
+            self.focus.as_deref(),
+        );
         let env = self.guard.env(&wt.branch, allow_push);
 
         // The closure owns its own clone of the sender (`move`), so the

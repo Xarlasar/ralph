@@ -55,6 +55,11 @@ struct Cli {
     #[arg(long, default_value = "auto")]
     permission_mode: String,
 
+    /// Temporary instructions for this session's runs, e.g. "only work on M3".
+    /// They take precedence over the instruction files
+    #[arg(long)]
+    focus: Option<String>,
+
     /// Don't send desktop notifications
     #[arg(long)]
     no_notify: bool,
@@ -110,6 +115,7 @@ fn main() -> Result<()> {
         guard,
         agent,
         max_iterations: cli.max_iterations,
+        focus: cli.focus,
         notify: !cli.no_notify,
     }
     .spawn(tx, controls.clone());
