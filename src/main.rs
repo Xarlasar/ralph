@@ -60,6 +60,10 @@ struct Cli {
     #[arg(long)]
     focus: Option<String>,
 
+    /// GitHub mode: only work on issues in this milestone (title or number)
+    #[arg(long)]
+    milestone: Option<String>,
+
     /// Don't send desktop notifications
     #[arg(long)]
     no_notify: bool,
@@ -101,6 +105,10 @@ fn main() -> Result<()> {
             std::process::exit(1);
         }
     };
+    if cli.milestone.is_some() && !matches!(mode, preflight::Mode::GitHub(_)) {
+        eprintln!("ralph: aborting: --milestone needs GitHub mode (use --focus instead)");
+        std::process::exit(1);
+    }
     eprintln!("ralph: using {}", mode.describe());
     let guard = guard::Guard::install(&project)?;
 
@@ -116,6 +124,7 @@ fn main() -> Result<()> {
         agent,
         max_iterations: cli.max_iterations,
         focus: cli.focus,
+        milestone: cli.milestone,
         notify: !cli.no_notify,
     }
     .spawn(tx, controls.clone());

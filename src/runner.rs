@@ -73,6 +73,7 @@ pub struct Runner {
     pub agent: agent::Config,
     pub max_iterations: Option<u32>,
     pub focus: Option<String>,
+    pub milestone: Option<String>,
     pub notify: bool,
 }
 
@@ -115,9 +116,15 @@ impl Runner {
             let outcome = match &self.mode {
                 Mode::GitHub(repo) => {
                     let _ = tx.send(Event::Status("checking issues…".into()));
-                    let issues = github::open_issues(&self.project.cwd, repo)?;
+                    let milestone = self.milestone.as_deref();
+                    let issues = github::open_issues(&self.project.cwd, repo, milestone)?;
                     let Some(issue) = github::pick_next(&issues, &tried).cloned() else {
-                        return Ok("no eligible issues left".into());
+                        // gh returns nothing for an unknown milestone, so name it
+                        // here in case of a typo.
+                        return Ok(match milestone {
+                            Some(m) => format!("no eligible issues left in milestone \"{m}\""),
+                            None => "no eligible issues left".into(),
+                        });
                     };
                     tried.insert(issue.number);
                     self.github_iteration(tx, controls, repo, &issue)?

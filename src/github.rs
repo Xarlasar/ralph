@@ -133,22 +133,23 @@ pub fn create_labels(dir: &Path, repo: &Repo) -> Result<()> {
     Ok(())
 }
 
-pub fn open_issues(dir: &Path, repo: &Repo) -> Result<Vec<Issue>> {
-    let json = gh(
-        dir,
-        &[
-            "issue",
-            "list",
-            "--repo",
-            &repo.name,
-            "--state",
-            "open",
-            "--limit",
-            "1000",
-            "--json",
-            "number,title,labels",
-        ],
-    )?;
+pub fn open_issues(dir: &Path, repo: &Repo, milestone: Option<&str>) -> Result<Vec<Issue>> {
+    let mut args = vec![
+        "issue",
+        "list",
+        "--repo",
+        &repo.name,
+        "--state",
+        "open",
+        "--limit",
+        "1000",
+        "--json",
+        "number,title,labels",
+    ];
+    if let Some(m) = milestone {
+        args.extend(["--milestone", m]);
+    }
+    let json = gh(dir, &args)?;
     Ok(serde_json::from_str(&json)?)
 }
 
