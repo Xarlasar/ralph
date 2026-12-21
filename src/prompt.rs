@@ -51,6 +51,16 @@ impl Outcome {
             Outcome::OutOfScope | Outcome::Done | Outcome::NoWork | Outcome::Failed => None,
         }
     }
+
+    /// The project-board Status column this outcome moves the issue to, in
+    /// GitHub mode. `None` leaves the status as it is.
+    pub fn board_status(self) -> Option<&'static str> {
+        match self {
+            Outcome::Pr => Some("Ready for review"),
+            Outcome::NeedsInfo => Some("In Progress"),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]

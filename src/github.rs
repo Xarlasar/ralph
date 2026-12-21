@@ -184,6 +184,126 @@ pub fn add_label(dir: &Path, repo: &Repo, issue: u64, label: &str) -> Result<()>
     Ok(())
 }
 
+/// Set the Status field to `status` on every project board the issue is on.
+/// Returns the titles of the boards it moved; boards without that Status
+/// option are left alone.
+pub fn set_board_status(dir: &Path, repo: &Repo, issue: u64, status: &str) -> Result<Vec<String>> {
+    const QUERY: &str = "query($owner: String!, $name: String!, $number: Int!) {
+      repository(owner: $owner, name: $name) {
+        issue(number: $number) {
+          projectItems(first: 20) {
+            nodes {
+              id
+              project {
+                id
+                title
+                field(name: \"Status\") {
+                  ... on ProjectV2SingleSelectField { id options { id name } }
+                }
+              }
+            }
+          }
+        }
+      }
+    }";
+
+    // GraphQL nests everything, so the structs mirror the query's shape.
+    #[derive(Deserialize)]
+    struct Response {
+        data: Data,
+    }
+    #[derive(Deserialize)]
+    struct Data {
+        repository: Repository,
+    }
+    #[derive(Deserialize)]
+    struct Repository {
+        issue: IssueItems,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct IssueItems {
+        project_items: Nodes,
+    }
+    #[derive(Deserialize)]
+    struct Nodes {
+        nodes: Vec<Item>,
+    }
+    #[derive(Deserialize)]
+    struct Item {
+        id: String,
+        project: Project,
+    }
+    #[derive(Deserialize)]
+    struct Project {
+        id: String,
+        title: String,
+        field: Option<Field>,
+    }
+    // A Status field that isn't single-select comes back as `{}`; `default`
+    // turns that into an empty `Field` instead of a parse error.
+    #[derive(Default, Deserialize)]
+    #[serde(default)]
+    struct Field {
+        id: String,
+        options: Vec<Choice>,
+    }
+    #[derive(Deserialize)]
+    struct Choice {
+        id: String,
+        name: String,
+    }
+
+    let (owner, name) = repo.name.split_once('/').unwrap_or_default();
+    let json = gh(
+        dir,
+        &[
+            "api",
+            "graphql",
+            "-f",
+            &format!("query={QUERY}"),
+            "-f",
+            &format!("owner={owner}"),
+            "-f",
+            &format!("name={name}"),
+            "-F",
+            &format!("number={issue}"),
+        ],
+    )?;
+    let response: Response = serde_json::from_str(&json)?;
+
+    let mut moved = vec![];
+    for item in response.data.repository.issue.project_items.nodes {
+        let Some(field) = item.project.field else {
+            continue;
+        };
+        let Some(choice) = field
+            .options
+            .iter()
+            .find(|c| c.name.eq_ignore_ascii_case(status))
+        else {
+            continue;
+        };
+        gh(
+            dir,
+            &[
+                "project",
+                "item-edit",
+                "--id",
+                &item.id,
+                "--project-id",
+                &item.project.id,
+                "--field-id",
+                &field.id,
+                "--single-select-option-id",
+                &choice.id,
+            ],
+        )?;
+        moved.push(item.project.title);
+    }
+    Ok(moved)
+}
+
 /// URL of the open PR whose head is `branch`, if there is one.
 pub fn pr_for_branch(dir: &Path, repo: &Repo, branch: &str) -> Result<Option<String>> {
     #[derive(Deserialize)]

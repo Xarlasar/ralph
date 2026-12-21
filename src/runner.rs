@@ -191,6 +191,17 @@ impl Runner {
             github::add_label(&self.project.cwd, repo, issue.number, label)?;
             notes.push(format!("labelled {label}"));
         }
+        // Best effort: a board we can't update shouldn't fail the run.
+        if let Some(status) = outcome.board_status() {
+            match github::set_board_status(&self.project.cwd, repo, issue.number, status) {
+                Ok(boards) => notes.extend(
+                    boards
+                        .into_iter()
+                        .map(|b| format!("moved to {status} on {b}")),
+                ),
+                Err(e) => notes.push(format!("board status not updated: {e}")),
+            }
+        }
         notes.push(wt.cleanup(&self.project, outcome == Outcome::Pr)?);
 
         self.finish(tx, &title, outcome, verdict, cost, notes);

@@ -44,6 +44,11 @@ on the rest. `--focus` is free text the agent weighs; with it, an issue
 outside the focus gets the verdict `out-of-scope`: no comment and no label,
 so ralph skips it for this session only.
 
+If the issue is on a GitHub project board, ralph also sets its Status: `pr`
+moves it to **Ready for review**, `needs-info` to **In Progress**; the other
+verdicts leave it as is. Boards without that column are left alone. This
+needs the `project` scope on your `gh` token (`gh auth refresh -s project`).
+
 Labelled issues are *parked*: later runs skip them. Remove the label to put an
 issue back in the queue (after answering its questions, say). Add `ralph:next`
 to jump the queue.
