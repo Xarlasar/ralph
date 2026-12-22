@@ -10,6 +10,7 @@ cd ~/repos/some-project
 ralph                       # loop until there's no work left
 ralph -n 3 --model opus     # at most 3 runs, on Opus
 ralph --milestone M3        # GitHub mode: only issues in milestone M3
+ralph --skip-status "In progress,In review"  # leave issues people have on the board
 ralph --focus "only M3"     # temporary instructions for this session
 ralph -- --effort high      # anything after -- goes to `claude`
 ralph init-labels           # create the ralph:* labels on this repo
@@ -45,7 +46,12 @@ note in the PR: it checks all open issues for a duplicate first (ignoring
 boards, linked back to the issue it came from.
 
 `--milestone` filters the issues before ralph picks one, so no run is spent
-on the rest. `--focus` is free text the agent weighs; with it, an issue
+on the rest. `--skip-status` does the same by project-board Status: an issue
+in one of those columns on any board it's on is left alone this session, so a
+human's In Progress work isn't picked up. `ralph:next` overrides it: to put back
+an issue that ralph itself moved to In Progress (`needs-info`), replace its
+`ralph:needs-info` label with `ralph:next`. It needs the `project` scope, like the board updates below.
+`--focus` is free text the agent weighs; with it, an issue
 outside the focus gets the verdict `out-of-scope`: no comment and no label,
 so ralph skips it for this session only.
 
