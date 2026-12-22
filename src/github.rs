@@ -39,6 +39,10 @@ pub const PARKED: [&str; 4] = [
     "ralph:skip",
 ];
 
+/// Project-board Status columns (any case) meaning a human has the issue in
+/// hand, so ralph leaves it unless it has `ralph:next`.
+pub const BUSY: [&str; 2] = ["In Progress", "In Review"];
+
 #[derive(Clone, Debug)]
 pub struct Repo {
     /// "owner/name"
@@ -53,6 +57,10 @@ pub struct Issue {
     pub number: u64,
     pub title: String,
     pub labels: Vec<Label>,
+    /// The issue's project-board cards. Empty when gh can't read them (no
+    /// `project` scope), so `default` makes the field optional.
+    #[serde(default, rename = "projectItems")]
+    pub project_items: Vec<ProjectItem>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -60,9 +68,29 @@ pub struct Label {
     pub name: String,
 }
 
+#[derive(Clone, Debug, Deserialize)]
+pub struct ProjectItem {
+    /// `None` on a board without a Status field, or with no Status set.
+    /// gh shapes it like a label (`{"name": ...}`), so `Label` fits.
+    pub status: Option<Label>,
+}
+
 impl Issue {
     pub fn has_label(&self, name: &str) -> bool {
         self.labels.iter().any(|l| l.name == name)
+    }
+
+    /// Whether the issue's Status, on any board it's on, is one of
+    /// `statuses` (ignoring case).
+    pub fn has_status(&self, statuses: &[&str]) -> bool {
+        self.project_items
+            .iter()
+            .filter_map(|item| item.status.as_ref())
+            .any(|s| {
+                statuses
+                    .iter()
+                    .any(|want| want.eq_ignore_ascii_case(&s.name))
+            })
     }
 }
 
@@ -134,27 +162,26 @@ pub fn create_labels(dir: &Path, repo: &Repo) -> Result<()> {
 }
 
 pub fn open_issues(dir: &Path, repo: &Repo, milestone: Option<&str>) -> Result<Vec<Issue>> {
-    let mut args = vec![
-        "issue",
-        "list",
-        "--repo",
-        &repo.name,
-        "--state",
-        "open",
-        "--limit",
-        "1000",
-        "--json",
-        "number,title,labels",
-    ];
-    if let Some(m) = milestone {
-        args.extend(["--milestone", m]);
-    }
-    let json = gh(dir, &args)?;
+    let list = |fields: &str| {
+        let mut args = vec![
+            "issue", "list", "--repo", &repo.name, "--state", "open", "--limit", "1000", "--json",
+            fields,
+        ];
+        if let Some(m) = milestone {
+            args.extend(["--milestone", m]);
+        }
+        gh(dir, &args)
+    };
+    // Board columns need the `project` scope. Like the board updates, they're
+    // best effort: without them ralph goes by labels alone.
+    let json = list("number,title,labels,projectItems").or_else(|_| list("number,title,labels"))?;
     Ok(serde_json::from_str(&json)?)
 }
 
-/// The issue Ralph should work on next: skip anything parked or already
-/// tried this session, then take `ralph:next` issues first and oldest first.
+/// The issue Ralph should work on next: skip anything parked, already tried
+/// this session, or in a `BUSY` column, then take `ralph:next` issues first
+/// and oldest first. `ralph:next` overrides `BUSY`, so an issue ralph itself
+/// moved to In Progress (`needs-info`) can still be put back.
 ///
 /// Pure function, no I/O, so it is easy to unit-test (see below).
 pub fn pick_next<'a>(issues: &'a [Issue], tried: &HashSet<u64>) -> Option<&'a Issue> {
@@ -162,6 +189,7 @@ pub fn pick_next<'a>(issues: &'a [Issue], tried: &HashSet<u64>) -> Option<&'a Is
         .iter()
         .filter(|i| !tried.contains(&i.number))
         .filter(|i| !PARKED.iter().any(|label| i.has_label(label)))
+        .filter(|i| i.has_label(NEXT) || !i.has_status(&BUSY))
         // Tuples compare field by field. `false < true`, so `!has_label`
         // puts the ralph:next issues first; then the lowest number wins.
         .min_by_key(|i| (!i.has_label(NEXT), i.number))
@@ -335,7 +363,56 @@ mod tests {
                     name: l.to_string(),
                 })
                 .collect(),
+            project_items: vec![],
         }
+    }
+
+    fn on_boards(mut issue: Issue, statuses: &[Option<&str>]) -> Issue {
+        issue.project_items = statuses
+            .iter()
+            .map(|s| ProjectItem {
+                status: s.map(|name| Label {
+                    name: name.to_string(),
+                }),
+            })
+            .collect();
+        issue
+    }
+
+    #[test]
+    fn status_matches_any_board_ignoring_case() {
+        assert!(!issue(1, &[]).has_status(&BUSY));
+        assert!(!on_boards(issue(1, &[]), &[None, Some("Backlog")]).has_status(&BUSY));
+
+        let busy = on_boards(issue(1, &[]), &[Some("Backlog"), Some("in progress")]);
+        assert!(busy.has_status(&BUSY));
+        assert!(!busy.has_status(&[]));
+    }
+
+    #[test]
+    fn busy_issues_are_skipped_unless_next() {
+        let issues = [
+            on_boards(issue(1, &[]), &[Some("In Progress")]),
+            on_boards(issue(2, &[]), &[Some("In review")]),
+            on_boards(issue(3, &[]), &[Some("Backlog")]),
+        ];
+        assert_eq!(pick_next(&issues, &HashSet::new()).unwrap().number, 3);
+
+        let issues = [
+            on_boards(issue(1, &["ralph:next"]), &[Some("In Progress")]),
+            issue(2, &[]),
+        ];
+        assert_eq!(pick_next(&issues, &HashSet::new()).unwrap().number, 1);
+    }
+
+    #[test]
+    fn project_items_parse_from_gh() {
+        let json = r#"[{"number":7,"title":"t","labels":[],
+            "projectItems":[{"status":{"optionId":"x","name":"In review"},"title":"Board"}]},
+            {"number":8,"title":"u","labels":[]}]"#;
+        let issues: Vec<Issue> = serde_json::from_str(json).unwrap();
+        assert!(issues[0].has_status(&BUSY));
+        assert!(issues[1].project_items.is_empty());
     }
 
     #[test]

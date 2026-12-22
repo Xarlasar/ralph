@@ -29,6 +29,7 @@ ralph init-labels           # create the ralph:* labels on this repo
    same work.
 
 **GitHub mode, per run.** ralph picks the issue itself: open, not parked,
+not **In Progress** or **In Review** on a project board (a human has those),
 `ralph:next` first, then oldest first. The agent gets that one issue in a
 fresh worktree on `ralph/issue-<n>`, and takes one of these paths:
 
@@ -51,12 +52,15 @@ so ralph skips it for this session only.
 
 If the issue is on a GitHub project board, ralph also sets its Status: `pr`
 moves it to **Ready for review**, `needs-info` to **In Progress**; the other
-verdicts leave it as is. Boards without that column are left alone. This
-needs the `project` scope on your `gh` token (`gh auth refresh -s project`).
+verdicts leave it as is. Boards without that column are left alone. Reading
+and setting board columns needs the `project` scope on your `gh` token
+(`gh auth refresh -s project`); without it, ralph goes by labels alone.
 
 Labelled issues are *parked*: later runs skip them. Remove the label to put an
 issue back in the queue (after answering its questions, say). Add `ralph:next`
-to jump the queue.
+to jump the queue. `ralph:next` also overrides the In Progress / In Review
+skip, so for a `needs-info` issue (which ralph moved to In Progress), replace
+`ralph:needs-info` with `ralph:next`, or move it to another column.
 
 **Local mode.** All runs share one `ralph/local` branch, so each run sees the
 tracker edits of the runs before it. The agent marks blocked tasks with
