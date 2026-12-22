@@ -64,12 +64,6 @@ struct Cli {
     #[arg(long)]
     milestone: Option<String>,
 
-    /// GitHub mode: leave issues whose project-board Status is one of these
-    /// (comma-separated, any case), e.g. "In progress,In review". `ralph:next`
-    /// overrides it. Needs the `project` scope on your gh token
-    #[arg(long, value_delimiter = ',')]
-    skip_status: Vec<String>,
-
     /// Don't send desktop notifications
     #[arg(long)]
     no_notify: bool,
@@ -115,10 +109,6 @@ fn main() -> Result<()> {
         eprintln!("ralph: aborting: --milestone needs GitHub mode (use --focus instead)");
         std::process::exit(1);
     }
-    if !cli.skip_status.is_empty() && !matches!(mode, preflight::Mode::GitHub(_)) {
-        eprintln!("ralph: aborting: --skip-status needs GitHub mode (use --focus instead)");
-        std::process::exit(1);
-    }
     eprintln!("ralph: using {}", mode.describe());
     let guard = guard::Guard::install(&project)?;
 
@@ -135,7 +125,6 @@ fn main() -> Result<()> {
         max_iterations: cli.max_iterations,
         focus: cli.focus,
         milestone: cli.milestone,
-        skip_status: cli.skip_status,
         notify: !cli.no_notify,
     }
     .spawn(tx, controls.clone());

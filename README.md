@@ -10,7 +10,6 @@ cd ~/repos/some-project
 ralph                       # loop until there's no work left
 ralph -n 3 --model opus     # at most 3 runs, on Opus
 ralph --milestone M3        # GitHub mode: only issues in milestone M3
-ralph --skip-status "In progress,In review"  # leave issues people have on the board
 ralph --focus "only M3"     # temporary instructions for this session
 ralph -- --effort high      # anything after -- goes to `claude`
 ralph init-labels           # create the ralph:* labels on this repo
@@ -30,6 +29,7 @@ ralph init-labels           # create the ralph:* labels on this repo
    same work.
 
 **GitHub mode, per run.** ralph picks the issue itself: open, not parked,
+not **In Progress** or **In Review** on a project board (a human has those),
 `ralph:next` first, then oldest first. The agent gets that one issue in a
 fresh worktree on `ralph/issue-<n>`, and takes one of these paths:
 
@@ -46,23 +46,21 @@ note in the PR: it checks all open issues for a duplicate first (ignoring
 boards, linked back to the issue it came from.
 
 `--milestone` filters the issues before ralph picks one, so no run is spent
-on the rest. `--skip-status` does the same by project-board Status: an issue
-in one of those columns on any board it's on is left alone this session, so a
-human's In Progress work isn't picked up. `ralph:next` overrides it: to put back
-an issue that ralph itself moved to In Progress (`needs-info`), replace its
-`ralph:needs-info` label with `ralph:next`. It needs the `project` scope, like the board updates below.
-`--focus` is free text the agent weighs; with it, an issue
+on the rest. `--focus` is free text the agent weighs; with it, an issue
 outside the focus gets the verdict `out-of-scope`: no comment and no label,
 so ralph skips it for this session only.
 
 If the issue is on a GitHub project board, ralph also sets its Status: `pr`
 moves it to **Ready for review**, `needs-info` to **In Progress**; the other
-verdicts leave it as is. Boards without that column are left alone. This
-needs the `project` scope on your `gh` token (`gh auth refresh -s project`).
+verdicts leave it as is. Boards without that column are left alone. Reading
+and setting board columns needs the `project` scope on your `gh` token
+(`gh auth refresh -s project`); without it, ralph goes by labels alone.
 
 Labelled issues are *parked*: later runs skip them. Remove the label to put an
 issue back in the queue (after answering its questions, say). Add `ralph:next`
-to jump the queue.
+to jump the queue. `ralph:next` also overrides the In Progress / In Review
+skip, so for a `needs-info` issue (which ralph moved to In Progress), replace
+`ralph:needs-info` with `ralph:next`, or move it to another column.
 
 **Local mode.** All runs share one `ralph/local` branch, so each run sees the
 tracker edits of the runs before it. The agent marks blocked tasks with

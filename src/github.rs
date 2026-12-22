@@ -39,6 +39,10 @@ pub const PARKED: [&str; 4] = [
     "ralph:skip",
 ];
 
+/// Project-board Status columns (any case) meaning a human has the issue in
+/// hand, so ralph leaves it unless it has `ralph:next`.
+pub const BUSY: [&str; 2] = ["In Progress", "In Review"];
+
 #[derive(Clone, Debug)]
 pub struct Repo {
     /// "owner/name"
@@ -53,9 +57,8 @@ pub struct Issue {
     pub number: u64,
     pub title: String,
     pub labels: Vec<Label>,
-    /// The issue's project-board cards. Only fetched for `--skip-status`
-    /// (reading them needs the `project` scope), so `default` makes the
-    /// field optional.
+    /// The issue's project-board cards. Empty when gh can't read them (no
+    /// `project` scope), so `default` makes the field optional.
     #[serde(default, rename = "projectItems")]
     pub project_items: Vec<ProjectItem>,
 }
@@ -79,7 +82,7 @@ impl Issue {
 
     /// Whether the issue's Status, on any board it's on, is one of
     /// `statuses` (ignoring case).
-    pub fn has_status(&self, statuses: &[String]) -> bool {
+    pub fn has_status(&self, statuses: &[&str]) -> bool {
         self.project_items
             .iter()
             .filter_map(|item| item.status.as_ref())
@@ -158,43 +161,27 @@ pub fn create_labels(dir: &Path, repo: &Repo) -> Result<()> {
     Ok(())
 }
 
-/// The open issues, only those in `milestone` if given, and without those
-/// whose board Status is in `skip_status` (unless they have `ralph:next`).
-pub fn open_issues(
-    dir: &Path,
-    repo: &Repo,
-    milestone: Option<&str>,
-    skip_status: &[String],
-) -> Result<Vec<Issue>> {
-    // Only ask for project items when they're needed: reading them needs
-    // the `project` scope, which label-only use doesn't.
-    let fields = if skip_status.is_empty() {
-        "number,title,labels"
-    } else {
-        "number,title,labels,projectItems"
+pub fn open_issues(dir: &Path, repo: &Repo, milestone: Option<&str>) -> Result<Vec<Issue>> {
+    let list = |fields: &str| {
+        let mut args = vec![
+            "issue", "list", "--repo", &repo.name, "--state", "open", "--limit", "1000", "--json",
+            fields,
+        ];
+        if let Some(m) = milestone {
+            args.extend(["--milestone", m]);
+        }
+        gh(dir, &args)
     };
-    let mut args = vec![
-        "issue", "list", "--repo", &repo.name, "--state", "open", "--limit", "1000", "--json",
-        fields,
-    ];
-    if let Some(m) = milestone {
-        args.extend(["--milestone", m]);
-    }
-    let json = gh(dir, &args)?;
-    let mut issues: Vec<Issue> = serde_json::from_str(&json)?;
-    issues.retain(|i| !skippable_by_status(i, skip_status));
-    Ok(issues)
+    // Board columns need the `project` scope. Like the board updates, they're
+    // best effort: without them ralph goes by labels alone.
+    let json = list("number,title,labels,projectItems").or_else(|_| list("number,title,labels"))?;
+    Ok(serde_json::from_str(&json)?)
 }
 
-/// `--skip-status`: leave the issue for this session because a human has it
-/// in one of those columns. `ralph:next` overrides it, so an issue ralph
-/// itself moved (e.g. `needs-info` to In Progress) can still be put back.
-pub fn skippable_by_status(issue: &Issue, skip_status: &[String]) -> bool {
-    !issue.has_label(NEXT) && issue.has_status(skip_status)
-}
-
-/// The issue Ralph should work on next: skip anything parked or already
-/// tried this session, then take `ralph:next` issues first and oldest first.
+/// The issue Ralph should work on next: skip anything parked, already tried
+/// this session, or in a `BUSY` column, then take `ralph:next` issues first
+/// and oldest first. `ralph:next` overrides `BUSY`, so an issue ralph itself
+/// moved to In Progress (`needs-info`) can still be put back.
 ///
 /// Pure function, no I/O, so it is easy to unit-test (see below).
 pub fn pick_next<'a>(issues: &'a [Issue], tried: &HashSet<u64>) -> Option<&'a Issue> {
@@ -202,6 +189,7 @@ pub fn pick_next<'a>(issues: &'a [Issue], tried: &HashSet<u64>) -> Option<&'a Is
         .iter()
         .filter(|i| !tried.contains(&i.number))
         .filter(|i| !PARKED.iter().any(|label| i.has_label(label)))
+        .filter(|i| i.has_label(NEXT) || !i.has_status(&BUSY))
         // Tuples compare field by field. `false < true`, so `!has_label`
         // puts the ralph:next issues first; then the lowest number wins.
         .min_by_key(|i| (!i.has_label(NEXT), i.number))
@@ -393,23 +381,28 @@ mod tests {
 
     #[test]
     fn status_matches_any_board_ignoring_case() {
-        let skip = ["In progress".to_string(), "In review".to_string()];
-        assert!(!issue(1, &[]).has_status(&skip));
-        assert!(!on_boards(issue(1, &[]), &[None, Some("Backlog")]).has_status(&skip));
+        assert!(!issue(1, &[]).has_status(&BUSY));
+        assert!(!on_boards(issue(1, &[]), &[None, Some("Backlog")]).has_status(&BUSY));
 
-        let busy = on_boards(issue(1, &[]), &[Some("Backlog"), Some("In Progress")]);
-        assert!(busy.has_status(&skip));
+        let busy = on_boards(issue(1, &[]), &[Some("Backlog"), Some("in progress")]);
+        assert!(busy.has_status(&BUSY));
         assert!(!busy.has_status(&[]));
     }
 
     #[test]
-    fn next_overrides_skip_status() {
-        let skip = ["In Progress".to_string()];
-        let busy = on_boards(issue(1, &[]), &[Some("In Progress")]);
-        assert!(skippable_by_status(&busy, &skip));
+    fn busy_issues_are_skipped_unless_next() {
+        let issues = [
+            on_boards(issue(1, &[]), &[Some("In Progress")]),
+            on_boards(issue(2, &[]), &[Some("In review")]),
+            on_boards(issue(3, &[]), &[Some("Backlog")]),
+        ];
+        assert_eq!(pick_next(&issues, &HashSet::new()).unwrap().number, 3);
 
-        let requeued = on_boards(issue(2, &["ralph:next"]), &[Some("In Progress")]);
-        assert!(!skippable_by_status(&requeued, &skip));
+        let issues = [
+            on_boards(issue(1, &["ralph:next"]), &[Some("In Progress")]),
+            issue(2, &[]),
+        ];
+        assert_eq!(pick_next(&issues, &HashSet::new()).unwrap().number, 1);
     }
 
     #[test]
@@ -418,7 +411,7 @@ mod tests {
             "projectItems":[{"status":{"optionId":"x","name":"In review"},"title":"Board"}]},
             {"number":8,"title":"u","labels":[]}]"#;
         let issues: Vec<Issue> = serde_json::from_str(json).unwrap();
-        assert!(issues[0].has_status(&["in review".to_string()]));
+        assert!(issues[0].has_status(&BUSY));
         assert!(issues[1].project_items.is_empty());
     }
 

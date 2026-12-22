@@ -74,7 +74,6 @@ pub struct Runner {
     pub max_iterations: Option<u32>,
     pub focus: Option<String>,
     pub milestone: Option<String>,
-    pub skip_status: Vec<String>,
     pub notify: bool,
 }
 
@@ -118,8 +117,7 @@ impl Runner {
                 Mode::GitHub(repo) => {
                     let _ = tx.send(Event::Status("checking issues…".into()));
                     let milestone = self.milestone.as_deref();
-                    let issues =
-                        github::open_issues(&self.project.cwd, repo, milestone, &self.skip_status)?;
+                    let issues = github::open_issues(&self.project.cwd, repo, milestone)?;
                     let Some(issue) = github::pick_next(&issues, &tried).cloned() else {
                         // gh returns nothing for an unknown milestone, so name it
                         // here in case of a typo.
