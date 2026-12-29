@@ -263,8 +263,9 @@ pub fn github_task(repo: &Repo, issue: &Issue, branch: &str) -> String {
          open issues, whatever their milestone (`gh issue list --repo {r} --state open \
          --search ...`). If one already covers it, don't file another; comment on it only if \
          you have new context. Otherwise open one with `gh issue create --repo {r}`: give it \
-         only labels the repo already has (`gh label list --repo {r}`), no `ralph:*` label and \
-         no milestone, add it to the same project boards as #{n} (`--project <title>`; see \
+         only labels the repo already has (`gh label list --repo {r}`) and no `ralph:*` label, set \
+         a milestone only as the project instructions say (none if they don't), add it to the \
+         same project boards as #{n} (`--project <title>`; see \
          `gh issue view {n} --repo {r} --json projectItems`), and say in its body that it came \
          up while working on #{n}. List the follow-up issues in your PR or comment.\n\n\
          Comment with `gh issue comment {n} --repo {r} --body ...`, and begin every comment \
@@ -341,8 +342,9 @@ pub fn review_task(repo: &Repo, pr: &Pr, may_fix: bool) -> String {
          leave to agents), or if you aren't sure.\n\n\
          For problems outside this PR, first search all open issues (`gh issue list --repo {r} \
          --state open --search ...`). If none covers it, open one with `gh issue create --repo \
-         {r}`, using only labels the repo already has and no `ralph:*` label, on the same \
-         project boards as #{issue}. Begin its body with `**Ralph (automated):**` and say it \
+         {r}`, using only labels the repo already has and no `ralph:*` label, with a milestone only \
+         as the project instructions say (none if they don't), on the same project boards as \
+         #{issue}. Begin its body with `**Ralph (automated):**` and say it \
          came up while reviewing #{n}.\n\n\
          Don't comment on the pull request, change its labels, approve it or merge it: the loop \
          posts your summary and does the rest. Use `failed` only if something outside the task \
