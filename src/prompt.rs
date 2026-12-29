@@ -337,7 +337,8 @@ pub fn review_task(repo: &Repo, pr: &Pr, may_fix: bool) -> String {
          Rate the **risk** of the whole PR as it now stands. It's `low` only if a mistake in it \
          would be minor and easy to undo: a contained bug fix or a small cleanup. It's `high` \
          for anything breaking, a large refactor, data models, sign-in, permissions, security, \
-         new dependencies, a change to how the site looks, or if you aren't sure.\n\n\
+         new dependencies, a change to how the site looks (beyond what the project's instructions \
+         leave to agents), or if you aren't sure.\n\n\
          For problems outside this PR, first search all open issues (`gh issue list --repo {r} \
          --state open --search ...`). If none covers it, open one with `gh issue create --repo \
          {r}`, using only labels the repo already has and no `ralph:*` label, on the same \
