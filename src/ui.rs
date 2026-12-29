@@ -304,6 +304,9 @@ fn outcome_icon(outcome: Outcome) -> (&'static str, Style) {
         Outcome::NeedsInteractive => ("◐", Style::new().magenta()),
         Outcome::Skip => ("⊘", Style::new().dark_gray()),
         Outcome::OutOfScope => ("⊘", Style::new().dark_gray()),
+        Outcome::Clean => ("✔", Style::new().green()),
+        Outcome::Fixed => ("✎", Style::new().cyan()),
+        Outcome::NeedsHuman => ("◐", Style::new().magenta()),
         Outcome::NoWork => ("·", Style::new().dark_gray()),
         Outcome::Failed => ("✘", Style::new().red()),
     }

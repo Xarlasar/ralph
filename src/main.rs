@@ -11,6 +11,7 @@
 //! | `guard`     | git hooks that keep the agent on its own branch             |
 //! | `worktree`  | an isolated checkout for each run                           |
 //! | `prompt`    | what the agent is told, and the verdict it returns          |
+//! | `review`    | reviewer role: which PR, past reviews, merge rules          |
 //! | `agent`     | spawning / streaming / killing `claude`                     |
 //! | `stream`    | parsing `claude`'s stream-json output                       |
 //! | `runner`    | the loop itself, on a background thread                     |
@@ -25,6 +26,7 @@ mod notify;
 mod preflight;
 mod project;
 mod prompt;
+mod review;
 mod runner;
 mod stream;
 mod ui;
@@ -42,6 +44,15 @@ use std::sync::{Arc, mpsc};
 struct Cli {
     #[command(subcommand)]
     command: Option<Command>,
+
+    /// Write pull requests, or review the ones ralph wrote
+    #[arg(long, value_enum, default_value_t)]
+    role: prompt::Role,
+
+    /// Reviewer: merge clean PRs that are within the rules in .ralph.json.
+    /// Without this, ralph only labels them
+    #[arg(long)]
+    merge: bool,
 
     /// Stop after this many runs (default: until there's no work left)
     #[arg(short = 'n', long)]
@@ -90,6 +101,16 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
+    let reviewer = cli.role == prompt::Role::Reviewer;
+    if cli.merge && !reviewer {
+        eprintln!("ralph: aborting: --merge needs --role reviewer");
+        std::process::exit(1);
+    }
+    if cli.milestone.is_some() && reviewer {
+        eprintln!("ralph: aborting: --milestone only works with --role author");
+        std::process::exit(1);
+    }
+
     let agent = agent::Config {
         model: cli.model,
         permission_mode: cli.permission_mode,
@@ -109,19 +130,41 @@ fn main() -> Result<()> {
         eprintln!("ralph: aborting: --milestone needs GitHub mode (use --focus instead)");
         std::process::exit(1);
     }
-    eprintln!("ralph: using {}", mode.describe());
+    if reviewer {
+        let preflight::Mode::GitHub(repo) = &mode else {
+            eprintln!("ralph: aborting: --role reviewer needs GitHub mode");
+            std::process::exit(1);
+        };
+        let missing = github::missing_labels(&project.cwd, repo, &github::REVIEW_LABELS)?;
+        if !missing.is_empty() {
+            eprintln!(
+                "ralph: aborting: {} lacks the label(s) {} (create them with `ralph init-labels`)",
+                repo.name,
+                missing.join(", ")
+            );
+            std::process::exit(1);
+        }
+    }
+    let describe = match (reviewer, cli.merge) {
+        (false, _) => mode.describe(),
+        (true, false) => format!("reviewer · {}", mode.describe()),
+        (true, true) => format!("reviewer, merging · {}", mode.describe()),
+    };
+    eprintln!("ralph: using {describe}");
     let guard = guard::Guard::install(&project)?;
 
     // Two threads: the runner (the loop) and this one (the TUI). `Arc` is a
     // thread-safe shared pointer: both hold the same `Controls`.
     let (tx, rx) = mpsc::channel();
     let controls = Arc::new(runner::Controls::default());
-    let app = app::App::new(mode.describe());
+    let app = app::App::new(describe);
     let runner = runner::Runner {
         project,
         mode,
         guard,
         agent,
+        role: cli.role,
+        merge: cli.merge,
         max_iterations: cli.max_iterations,
         focus: cli.focus,
         milestone: cli.milestone,

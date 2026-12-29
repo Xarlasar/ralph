@@ -63,10 +63,12 @@ pub struct Running {
 /// repeatedly, move to another thread (`Send`), copy for the second reader
 /// thread (`Clone`), and that borrows nothing short-lived (`'static`), since
 /// the threads may outlive this function's stack frame.
+#[allow(clippy::too_many_arguments)]
 pub fn spawn<F>(
     cfg: &Config,
     cwd: &Path,
     task: &str,
+    schema: &str,
     system: &str,
     env: &[(String, String)],
     on_entry: F,
@@ -79,7 +81,7 @@ where
         .args(["--permission-mode", &cfg.permission_mode])
         // Unattended: anything that would stop and ask is denied instead.
         .args(["--permission-prompts", "none"])
-        .args(["--json-schema", prompt::VERDICT_SCHEMA])
+        .args(["--json-schema", schema])
         .args(["--append-system-prompt", system])
         .arg("--disallowedTools")
         .args(DISALLOWED)

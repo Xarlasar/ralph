@@ -2,7 +2,7 @@
 //! client) means ralph reuses your existing `gh auth login` and needs no
 //! token handling of its own.
 
-use crate::util::run;
+use crate::{review, util::run};
 use anyhow::Result;
 use serde::Deserialize;
 use std::{collections::HashSet, path::Path, process::Command};
@@ -25,6 +25,21 @@ pub const LABELS: [(&str, &str, &str); 5] = [
         "ralph:skip",
         "c5c5c5",
         "Ralph: not something an agent can do",
+    ),
+];
+
+/// Extra labels for `ralph --role reviewer`, which go on pull requests. Kept
+/// apart from `LABELS` so the author loop doesn't require them.
+pub const REVIEW_LABELS: [(&str, &str, &str); 2] = [
+    (
+        review::CAN_MERGE,
+        "0e8a16",
+        "Ralph: reviewed, and within the merge rules",
+    ),
+    (
+        review::NEEDS_HUMAN,
+        "d93f0b",
+        "Ralph: reviewed, and needs a human to look",
     ),
 ];
 
@@ -94,7 +109,7 @@ impl Issue {
     }
 }
 
-fn gh(dir: &Path, args: &[&str]) -> Result<String> {
+pub fn gh(dir: &Path, args: &[&str]) -> Result<String> {
     run(Command::new("gh").current_dir(dir).args(args))
 }
 
@@ -123,8 +138,12 @@ pub fn detect(dir: &Path) -> Result<Repo> {
     })
 }
 
-/// Which of `LABELS` the repo doesn't have yet.
-pub fn missing_labels(dir: &Path, repo: &Repo) -> Result<Vec<&'static str>> {
+/// Which of `wanted` (`LABELS` or `REVIEW_LABELS`) the repo doesn't have yet.
+pub fn missing_labels(
+    dir: &Path,
+    repo: &Repo,
+    wanted: &[(&'static str, &str, &str)],
+) -> Result<Vec<&'static str>> {
     let json = gh(
         dir,
         &[
@@ -132,16 +151,16 @@ pub fn missing_labels(dir: &Path, repo: &Repo) -> Result<Vec<&'static str>> {
         ],
     )?;
     let existing: Vec<Label> = serde_json::from_str(&json)?;
-    Ok(LABELS
+    Ok(wanted
         .iter()
         .map(|(name, ..)| *name)
         .filter(|name| !existing.iter().any(|l| l.name == *name))
         .collect())
 }
 
-/// Create (or update, thanks to `--force`) every label in `LABELS`.
+/// Create (or update, thanks to `--force`) every label ralph uses.
 pub fn create_labels(dir: &Path, repo: &Repo) -> Result<()> {
-    for (name, color, description) in LABELS {
+    for (name, color, description) in LABELS.into_iter().chain(REVIEW_LABELS) {
         gh(
             dir,
             &[
