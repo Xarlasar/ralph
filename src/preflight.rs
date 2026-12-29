@@ -31,7 +31,7 @@ pub fn decide(project: &Project, agent: &agent::Config) -> Result<Mode> {
     // why GitHub wasn't used as well as why the fallback failed.
     let why_not_github = match github::detect(&project.cwd) {
         Err(e) => format!("no GitHub repository found ({e:#})"),
-        Ok(repo) => match github::missing_labels(&project.cwd, &repo) {
+        Ok(repo) => match github::missing_labels(&project.cwd, &repo, &github::LABELS) {
             Ok(missing) if missing.is_empty() => return Ok(Mode::GitHub(repo)),
             Ok(missing) => format!(
                 "{} lacks the label(s) {} (create them with `ralph init-labels`)",

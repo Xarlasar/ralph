@@ -17,7 +17,8 @@ use crate::{
     notify,
     preflight::Mode,
     project::Project,
-    prompt::{self, Outcome, Verdict},
+    prompt::{self, Outcome, Risk, Role, Verdict},
+    review::{self, Ci, Pr, Record, Step},
     stream::Entry,
     worktree::{self, Worktree},
 };
@@ -31,7 +32,7 @@ use std::{
         mpsc::Sender,
     },
     thread::{self, JoinHandle},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 /// Messages from the loop to the TUI. Entries always belong to the newest run.
@@ -71,6 +72,9 @@ pub struct Runner {
     pub mode: Mode,
     pub guard: Guard,
     pub agent: agent::Config,
+    pub role: Role,
+    /// Reviewer role: merge what the rules allow, rather than only label it.
+    pub merge: bool,
     pub max_iterations: Option<u32>,
     pub focus: Option<String>,
     pub milestone: Option<String>,
@@ -80,6 +84,24 @@ pub struct Runner {
 /// Consecutive failed runs before the loop gives up, so a broken setup
 /// (expired login, no network) doesn't burn through the whole backlog.
 const MAX_FAILURES: u32 = 3;
+
+/// Reviewer role: how long to wait for CI on one PR, and how often to look.
+const CI_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+const CI_POLL: Duration = Duration::from_secs(20);
+
+/// What the reviewer loop does next, after looking at every open PR.
+enum Turn {
+    Review {
+        pr: Box<Pr>,
+        may_fix: bool,
+    },
+    Merged,
+    /// Something was updated on GitHub; look again.
+    Again,
+    /// Nothing to do until this PR's CI finishes.
+    Wait(u64),
+    Idle,
+}
 
 impl Runner {
     /// Start the loop on its own thread. `self` is *moved* into the thread
@@ -97,6 +119,9 @@ impl Runner {
     }
 
     fn run(&self, tx: &Sender<Event>, controls: &Controls) -> Result<String> {
+        if let (Role::Reviewer, Mode::GitHub(repo)) = (self.role, &self.mode) {
+            return self.review_loop(tx, controls, repo);
+        }
         // Issues tried this session, so a run that failed without labelling
         // its issue doesn't get the same issue again next iteration.
         let mut tried = HashSet::new();
@@ -208,6 +233,246 @@ impl Runner {
         Ok(outcome)
     }
 
+    /// The reviewer role's loop. Each turn looks at every open PR afresh, so
+    /// it copes with an author loop, or you, working at the same time.
+    fn review_loop(
+        &self,
+        tx: &Sender<Event>,
+        controls: &Controls,
+        repo: &github::Repo,
+    ) -> Result<String> {
+        let viewer = review::viewer(&self.project.cwd)?;
+        let mut skip = HashSet::new(); // PRs whose review failed this session
+        let (mut runs, mut failures, mut merged) = (0, 0, 0);
+        let mut waiting: Option<(u64, Instant)> = None;
+
+        let reason = loop {
+            if controls.quit.load(SeqCst) {
+                break "quit".into();
+            }
+            if controls.stop_after_current.load(SeqCst) {
+                break "stopped on request".into();
+            }
+            let _ = tx.send(Event::Status("checking pull requests…".into()));
+            match self.next_turn(tx, repo, &viewer, &skip)? {
+                Turn::Review { pr, may_fix } => {
+                    if self.max_iterations.is_some_and(|max| runs >= max) {
+                        break format!("reached the {runs}-iteration limit");
+                    }
+                    runs += 1;
+                    match self.review_iteration(tx, controls, repo, &pr, may_fix)? {
+                        Outcome::Failed => {
+                            skip.insert(pr.number);
+                            failures += 1;
+                            if failures >= MAX_FAILURES {
+                                break format!("{MAX_FAILURES} failed runs in a row");
+                            }
+                        }
+                        _ => failures = 0,
+                    }
+                }
+                Turn::Merged => merged += 1,
+                Turn::Again => {}
+                Turn::Wait(pr) => {
+                    // Keep the start time while it's the same PR.
+                    let since = match waiting {
+                        Some((n, since)) if n == pr => since,
+                        _ => Instant::now(),
+                    };
+                    waiting = Some((pr, since));
+                    if since.elapsed() > CI_TIMEOUT {
+                        break format!("gave up waiting for CI on #{pr}");
+                    }
+                    let _ = tx.send(Event::Status(format!("waiting for CI on #{pr}")));
+                    pause(controls, CI_POLL);
+                }
+                Turn::Idle => break "no pull requests left to review".into(),
+            }
+        };
+        Ok(match merged {
+            0 => reason,
+            n => format!("{reason} · merged {n}"),
+        })
+    }
+
+    /// Look at the open PRs, oldest first. Reviews go before merges, so one
+    /// PR's CI doesn't hold up the rest; merges happen one at a time.
+    fn next_turn(
+        &self,
+        tx: &Sender<Event>,
+        repo: &github::Repo,
+        viewer: &str,
+        skip: &HashSet<u64>,
+    ) -> Result<Turn> {
+        let (cwd, root, base) = (&self.project.cwd, &self.project.root, &repo.default_branch);
+        let prs = review::open_prs(cwd, repo)?;
+        review::fetch(root)?;
+        let rules = review::rules(root, base)?;
+
+        let mut clean = vec![];
+        for pr in prs.into_iter().filter(|pr| !skip.contains(&pr.number)) {
+            // Merged or deleted between the two calls above.
+            if review::head(root, &pr.branch).is_err() {
+                continue;
+            }
+            let patch = review::patch_id(root, base, &pr.branch)?;
+            let records = review::records(cwd, repo, pr.number, viewer)?;
+            match review::next_step(&records, &patch, pr.conflicts()) {
+                Step::Review { may_fix } => {
+                    let pr = Box::new(pr);
+                    return Ok(Turn::Review { pr, may_fix });
+                }
+                Step::Clean(risk) => clean.push((pr, patch, risk)),
+                Step::Human => {}
+            }
+        }
+        if !self.merge {
+            return Ok(Turn::Idle);
+        }
+
+        for (pr, patch, risk) in clean {
+            // Checked again here, not remembered from the review: the rules
+            // may have changed since.
+            if !self.blockers(repo, &pr, risk, rules.as_ref())?.is_empty() {
+                continue;
+            }
+            // CI has to have tested the branch together with everything
+            // that's been merged, or two PRs that each pass could break the
+            // default branch between them.
+            if pr.mergeable == "UNKNOWN" {
+                return Ok(Turn::Wait(pr.number)); // GitHub is still working it out
+            }
+            if review::is_behind(root, base, &pr.branch)? {
+                let _ = tx.send(Event::Status(format!("updating #{}", pr.number)));
+                review::update_branch(cwd, repo, pr.number)?;
+                return Ok(Turn::Wait(pr.number));
+            }
+            match pr.ci() {
+                Ci::Pending => return Ok(Turn::Wait(pr.number)),
+                Ci::Failed => {
+                    let record = Record {
+                        patch,
+                        outcome: Outcome::NeedsHuman,
+                        risk,
+                    };
+                    let text = "CI fails on this, although the review found nothing wrong.";
+                    review::comment(cwd, repo, pr.number, &record.comment(text)?)?;
+                    review::set_label(cwd, repo, &pr, Some(review::NEEDS_HUMAN))?;
+                    return Ok(Turn::Again);
+                }
+                Ci::Passed => {
+                    let head = review::head(root, &pr.branch)?;
+                    review::merge(cwd, repo, pr.number, &head)?;
+                    let title = format!("Ralph merged #{}", pr.number);
+                    self.notify(tx, &title, &pr.title);
+                    return Ok(Turn::Merged);
+                }
+            }
+        }
+        Ok(Turn::Idle)
+    }
+
+    fn blockers(
+        &self,
+        repo: &github::Repo,
+        pr: &Pr,
+        risk: Risk,
+        rules: Option<&review::Rules>,
+    ) -> Result<Vec<String>> {
+        let size = match rules {
+            Some(r) => review::size(&self.project.root, &repo.default_branch, &pr.branch, r)?,
+            None => review::Size::default(),
+        };
+        Ok(review::blockers(risk, &size, rules))
+    }
+
+    fn review_iteration(
+        &self,
+        tx: &Sender<Event>,
+        controls: &Controls,
+        repo: &github::Repo,
+        pr: &Pr,
+        may_fix: bool,
+    ) -> Result<Outcome> {
+        let (cwd, root, base) = (&self.project.cwd, &self.project.root, &repo.default_branch);
+        let n = pr.number;
+        let _ = tx.send(Event::Status(format!("preparing worktree for PR #{n}")));
+        let before = review::head(root, &pr.branch)?;
+        let wt = match worktree::for_pr(&self.project, &pr.branch, n) {
+            Ok(wt) => wt,
+            Err(e) => {
+                // E.g. you have the branch checked out. Leave it alone.
+                let _ = tx.send(Event::Status(format!("skipped PR #{n}: {e:#}")));
+                self.notify(tx, &format!("Ralph skipped PR #{n}"), &format!("{e:#}"));
+                return Ok(Outcome::Failed);
+            }
+        };
+        let title = format!("PR #{n} {}", pr.title);
+        let task = prompt::review_task(repo, pr, may_fix);
+        let (verdict, cost) = match self.run_agent(tx, controls, &wt, &title, &task, may_fix) {
+            Ok(done) => done,
+            Err(e) => {
+                let _ = wt.cleanup(&self.project, false);
+                return Err(e);
+            }
+        };
+
+        // As with the author's PRs, check what happened rather than trust the
+        // verdict: what matters is whether the branch moved.
+        review::fetch(root)?;
+        let pushed = review::head(root, &pr.branch)? != before;
+        let mut notes = vec![];
+        let outcome = match verdict.as_ref().map_or(Outcome::Failed, |v| v.outcome) {
+            Outcome::Fixed if !pushed => {
+                notes.push("agent reported a fix, but pushed nothing".to_string());
+                Outcome::Failed
+            }
+            // It changed something, so someone has to look at the result.
+            Outcome::Clean if pushed => Outcome::Fixed,
+            // Otherwise the conflict would bring it straight back here.
+            Outcome::Clean if pr.conflicts() => {
+                notes.push("still conflicts with the default branch".to_string());
+                Outcome::NeedsHuman
+            }
+            outcome @ (Outcome::Clean | Outcome::Fixed | Outcome::NeedsHuman) => outcome,
+            _ => Outcome::Failed,
+        };
+
+        if let Some(v) = verdict.as_ref().filter(|_| outcome != Outcome::Failed) {
+            let (label, ending) = match outcome {
+                Outcome::Clean => {
+                    let rules = review::rules(root, base)?;
+                    let why = self.blockers(repo, pr, v.risk, rules.as_ref())?;
+                    if why.is_empty() {
+                        let text = "**Within the merge rules**, once CI passes.".to_string();
+                        (Some(review::CAN_MERGE), text)
+                    } else {
+                        let text = format!("**Yours to merge:** {}.", why.join("; "));
+                        (Some(review::NEEDS_HUMAN), text)
+                    }
+                }
+                Outcome::NeedsHuman => (Some(review::NEEDS_HUMAN), "**Needs you.**".into()),
+                _ => (None, "Another review follows.".into()),
+            };
+            let record = Record {
+                patch: review::patch_id(root, base, &pr.branch)?,
+                outcome,
+                risk: v.risk,
+            };
+            let text = format!(
+                "review: {}\n\n{}\n\n{ending}",
+                outcome.describe(),
+                v.summary
+            );
+            review::comment(cwd, repo, n, &record.comment(&text)?)?;
+            review::set_label(cwd, repo, pr, label)?;
+            notes.extend(label.map(|l| format!("labelled {l}")));
+        }
+        notes.push(wt.cleanup(&self.project, false)?);
+        self.finish(tx, &title, outcome, verdict, cost, notes);
+        Ok(outcome)
+    }
+
     fn local_iteration(
         &self,
         tx: &Sender<Event>,
@@ -248,6 +513,7 @@ impl Runner {
             &cwd,
             &wt.branch,
             &self.mode,
+            self.role,
             self.focus.as_deref(),
         );
         let env = self.guard.env(&wt.branch, allow_push);
@@ -255,7 +521,11 @@ impl Runner {
         // The closure owns its own clone of the sender (`move`), so the
         // reader threads can keep sending after this function returns.
         let entry_tx = tx.clone();
-        let mut running = agent::spawn(&self.agent, &cwd, task, &system, &env, move |e| {
+        let schema = match self.role {
+            Role::Author => prompt::VERDICT_SCHEMA,
+            Role::Reviewer => prompt::REVIEW_SCHEMA,
+        };
+        let mut running = agent::spawn(&self.agent, &cwd, task, schema, &system, &env, move |e| {
             let _ = entry_tx.send(Event::Entry(e));
         })?;
         let _ = tx.send(Event::RunStarted {
@@ -330,5 +600,16 @@ impl Runner {
         if let Err(e) = notify::send(summary, body) {
             let _ = tx.send(Event::Status(format!("notification failed: {e}")));
         }
+    }
+}
+
+/// Sleep for `time`, or until the TUI asks the loop to end.
+fn pause(controls: &Controls, time: Duration) {
+    let until = Instant::now() + time;
+    while Instant::now() < until
+        && !controls.quit.load(SeqCst)
+        && !controls.stop_after_current.load(SeqCst)
+    {
+        thread::sleep(Duration::from_millis(100));
     }
 }

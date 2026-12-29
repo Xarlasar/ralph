@@ -10,6 +10,7 @@ cd ~/repos/some-project
 ralph                       # loop until there's no work left
 ralph -n 3 --model opus     # at most 3 runs, on Opus
 ralph --milestone M3        # GitHub mode: only issues in milestone M3
+ralph --role reviewer       # review and fix the PRs ralph opened
 ralph --focus "only M3"     # temporary instructions for this session
 ralph -- --effort high      # anything after -- goes to `claude`
 ralph init-labels           # create the ralph:* labels on this repo
@@ -67,6 +68,44 @@ tracker edits of the runs before it. The agent marks blocked tasks with
 `[ralph:needs-info]` and the like in the tracker. Nothing is ever pushed:
 review and merge `ralph/local` yourself.
 
+## Reviewing its own PRs
+
+`ralph --role reviewer` goes through the open `ralph/issue-<n>` PRs instead of
+the issues, oldest first. Each review is a fresh agent that didn't write the
+code. Run it after the author loop, or next to it in a second terminal.
+
+| reviewer verdict | what happens                                                   |
+|------------------|----------------------------------------------------------------|
+| `clean`          | labelled `ralph:can-merge` if it's within the merge rules, otherwise `ralph:needs-human` |
+| `fixed`          | the agent pushed fixes to the PR, and another review follows   |
+| `needs-human`    | labelled `ralph:needs-human`, with what has to be decided      |
+
+After two rounds of fixes, the next reviewer can only report. Every review ends
+with a comment, and a hidden line in it is how ralph knows which version of the
+change was reviewed: push new commits and it's reviewed again. A PR that comes to
+conflict with the default branch goes back to a reviewer to resolve.
+
+**Merging is off unless you pass `--merge`.** Without it, ralph only labels, so you
+can see whether you agree with it first. With it, ralph (never the agent) merges a
+PR when all of these hold:
+
+- the last review was `clean`, of exactly this change, and rated it low risk;
+- it's within the rules in `.ralph.json`, read from the default branch so a PR
+  can't relax them:
+
+  ```json
+  { "merge": { "max_lines": 150, "protected": ["**/migrations/**", "**/settings/**"] } }
+  ```
+
+  `max_lines` counts added plus removed lines. `protected` takes git glob patterns.
+  Binary files and `.ralph.json` itself always need you. No file, no merging;
+- its branch has everything from the default branch, and CI passed on that. If it's
+  behind, ralph updates it and waits for CI, one PR at a time.
+
+The reviewer needs two more labels: run `ralph init-labels` again.
+
+## When it stops
+
 **The loop ends** when there's no eligible work, after `-n` runs, after 3
 failed runs in a row, or when you ask it to.
 
@@ -90,7 +129,8 @@ Read from the folder ralph is started in, and passed to the agent:
   agent's environment (`GIT_CONFIG_*` setting `core.hooksPath`), so your
   repo's config is untouched, and your repo's own hooks still run behind
   them. See `src/guard.rs`.
-- **Denied tool rules**: force-push, `--no-verify`, `gh pr merge`.
+- **Denied tool rules**: force-push, `--no-verify`, `gh pr merge`. Merging with
+  `--merge` is done by ralph itself, by fixed rules (see `src/review.rs`).
 - **Permission mode** `auto` with `--permission-prompts none`: Claude Code's
   safety classifier still gates risky actions, and anything that would prompt
   is denied, since nobody is there to answer.

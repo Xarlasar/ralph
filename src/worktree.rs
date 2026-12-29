@@ -6,7 +6,7 @@
 //! own branch, so it never starts on main.
 
 use crate::{project::Project, util};
-use anyhow::Result;
+use anyhow::{Result, bail};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -41,15 +41,7 @@ pub fn for_issue(project: &Project, default_branch: &str, issue: u64) -> Result<
     let path = base_dir(project)?.join(format!("issue-{issue}"));
     let base = format!("origin/{default_branch}");
 
-    // Forget worktrees whose folders are gone, then clear a leftover from a
-    // crashed run. Anything it had committed is still on its branch.
-    util::git(root, &["worktree", "prune"])?;
-    if path.exists() {
-        let p = path.to_string_lossy();
-        if util::git(root, &["worktree", "remove", "--force", &p]).is_err() {
-            fs::remove_dir_all(&path)?;
-        }
-    }
+    clear(root, &path)?;
 
     util::git(root, &["fetch", "--quiet", "origin", default_branch])?;
     // -B: create the branch, or reset it if an earlier attempt left one.
@@ -71,6 +63,55 @@ pub fn for_issue(project: &Project, default_branch: &str, issue: u64) -> Result<
         base,
         persistent: false,
     })
+}
+
+/// Reviewer role: the pull request's own branch, as it is on GitHub.
+pub fn for_pr(project: &Project, branch: &str, pr: u64) -> Result<Worktree> {
+    let root = &project.root;
+    let path = base_dir(project)?.join(format!("review-{pr}"));
+    let base = format!("origin/{branch}");
+    clear(root, &path)?;
+
+    // -B below resets the local branch, so make sure it holds nothing that
+    // was never pushed (work of yours, or of a run that was killed).
+    let local = format!("refs/heads/{branch}");
+    if util::git(root, &["rev-parse", "--verify", "--quiet", &local]).is_ok() {
+        let range = format!("{base}..{local}");
+        if util::git(root, &["rev-list", "--count", &range])? != "0" {
+            bail!("local branch {branch} has commits that aren't on GitHub");
+        }
+    }
+    util::git(
+        root,
+        &[
+            "worktree",
+            "add",
+            "--quiet",
+            "-B",
+            branch,
+            &path.to_string_lossy(),
+            &base,
+        ],
+    )?;
+    Ok(Worktree {
+        path,
+        branch: branch.to_string(),
+        base,
+        persistent: false,
+    })
+}
+
+/// Forget worktrees whose folders are gone, then clear a leftover at `path`
+/// from a crashed run. Anything it had committed is still on its branch.
+fn clear(root: &Path, path: &Path) -> Result<()> {
+    util::git(root, &["worktree", "prune"])?;
+    if path.exists() {
+        let p = path.to_string_lossy();
+        if util::git(root, &["worktree", "remove", "--force", &p]).is_err() {
+            fs::remove_dir_all(path)?;
+        }
+    }
+    Ok(())
 }
 
 /// Local mode: one long-lived `ralph/local` branch. The tracker (e.g. a
